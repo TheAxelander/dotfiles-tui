@@ -1,0 +1,132 @@
+name: Release
+
+# Push a tag (e.g. `1.0` or `1.0.1`) that matches the version in Cargo.toml and
+# has a section in CHANGELOG.md. That section becomes the release notes.
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+# Run releases one after another so the "latest" check always sees a consistent state
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  preflight:
+    name: Validate Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      is-latest: ${{ steps.version.outputs.is-latest }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Required to compare against all existing tags
+      - name: Validate version and determine latest
+        id: version
+        run: |
+          VERSION="${GITHUB_REF_NAME}"
+
+          # Cargo requires SemVer, so a tag like 1.0 is 1.0.0 in Cargo.toml
+          CARGO_VERSION="${VERSION}"
+          if [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            CARGO_VERSION="${VERSION}.0"
+          fi
+          if ! grep -qxF "version = \"${CARGO_VERSION}\"" Cargo.toml; then
+            echo "::error file=Cargo.toml::Version in Cargo.toml does not match tag ${VERSION} (expected ${CARGO_VERSION})"
+            exit 1
+          fi
+
+          if ! awk -v ver="${VERSION}" '/^## / && $2 "" == ver "" { found=1 } END { exit !found }' CHANGELOG.md; then
+            echo "::error file=CHANGELOG.md::No section '## ${VERSION}' found in CHANGELOG.md"
+            exit 1
+          fi
+
+          # Only the highest version gets "latest", so hotfixes for older versions don't replace it
+          HIGHEST=$(git tag -l | grep -E '^[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1)
+          IS_LATEST=$([ "${VERSION}" = "${HIGHEST}" ] && echo true || echo false)
+
+          echo "Version: ${VERSION}, highest tag: ${HIGHEST}, latest: ${IS_LATEST}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "is-latest=${IS_LATEST}" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.asset }})
+    needs: preflight
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        # The names match `uname -s` and `uname -m`.
+        include:
+          - asset: dotfiles-tui-Linux-x86_64
+            target: x86_64-unknown-linux-musl
+            os: ubuntu-latest
+          - asset: dotfiles-tui-Linux-aarch64
+            target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - asset: dotfiles-tui-Darwin-arm64
+            target: aarch64-apple-darwin
+            os: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install stow (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y stow
+      - name: Install stow (macOS)
+        if: runner.os == 'macOS'
+        run: brew install stow
+      - name: Test
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Build
+        run: |
+          cargo build --locked --release --target ${{ matrix.target }}
+          mkdir dist
+          cp "target/${{ matrix.target }}/release/dotfiles-tui" "dist/${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/*
+
+  github-release:
+    name: Create GitHub Release
+    needs: [preflight, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum dotfiles-tui-* > SHA256SUMS
+      - name: Create release from CHANGELOG
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.preflight.outputs.version }}
+          IS_LATEST: ${{ needs.preflight.outputs.is-latest }}
+        run: |
+          if gh release view "${VERSION}" > /dev/null 2>&1; then
+            echo "::notice::Release ${VERSION} already exists, skipping"
+            exit 0
+          fi
+
+          awk -v ver="${VERSION}" '/^## / { if (found) exit; if ($2 "" == ver "") { found=1; next } } found' CHANGELOG.md > release-notes.md
+
+          gh release create "${VERSION}" dist/* \
+            --verify-tag \
+            --title "${VERSION}" \
+            --notes-file release-notes.md \
+            --latest="${IS_LATEST}"
