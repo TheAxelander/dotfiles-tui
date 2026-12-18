@@ -31,6 +31,7 @@ Data flows in one direction:
 
 - The tool predicts what stow will do, so its logic has to match stow's: `is_ignored` in `manifest.rs` copies stow's built-in ignore list, and `points_to` in `plan.rs` accepts only relative links because stow does not treat absolute ones as its own.
 - `run_stow` sets `HOME=/`, removes `STOW_DIR` and runs in `/`, so that the user's `.stowrc` and `.stow-global-ignore` have no effect. It always uses `--no-folding`, but `plan.rs` must still recognize whole folders linked by earlier stow calls without that flag.
+- Stow 2.3 (Ubuntu 24.04) and 2.4 must both work. 2.3 refuses to unstow a package if something else is in place of one of its links, so `Session::unstow` passes `--ignore` for those paths.
 - `changed` or `unchanged` comes from comparing `snapshot()` before and after the action, not from stow's output. Anything new that an action can modify must be added to `Snapshot`.
 - Conflicting files are moved to the backup folder before stow runs and moved back if a later step fails. Steps that can fail belong in `Session::replace`, so that this rollback covers them.
 - `<name>: <outcome>` lines on stdout are read by scripts. Error details go to stderr.

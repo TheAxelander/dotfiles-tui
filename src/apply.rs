@@ -130,7 +130,7 @@ impl<'a> Session<'a> {
         for dir in &package.private_dirs {
             create_private_dir(&self.env.home.join(dir))?;
         }
-        self.run_stow("--restow", package)?;
+        self.run_stow("--restow", package, &[])?;
         for file in &package.generated {
             if state.to_write.contains(&file.path) {
                 let path = self.env.home.join(&file.path);
@@ -146,7 +146,16 @@ impl<'a> Session<'a> {
     }
 
     fn unstow(&self, package: &Package, notes: &mut Vec<String>) -> Result<()> {
-        self.run_stow("--delete", package)?;
+        // Stow 2.3 refuses to unstow if something else is in place of a link,
+        // while 2.4 skips it. Ignoring these paths gives the same result for both.
+        let state = State::inspect(self.env, package);
+        let foreign: Vec<_> = state
+            .conflicts
+            .iter()
+            .chain(&state.foreign_parents)
+            .map(PathBuf::as_path)
+            .collect();
+        self.run_stow("--delete", package, &foreign)?;
         for file in &package.generated {
             let path = self.env.home.join(&file.path);
             let is_file = fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
@@ -163,7 +172,7 @@ impl<'a> Session<'a> {
         Ok(())
     }
 
-    fn run_stow(&self, mode: &str, package: &Package) -> Result<()> {
+    fn run_stow(&self, mode: &str, package: &Package, ignored: &[&Path]) -> Result<()> {
         // HOME and the working folder point away from the user's ~/.stowrc and
         // ~/.stow-global-ignore, which could change what stow does.
         let output = Command::new("stow")
@@ -171,6 +180,7 @@ impl<'a> Session<'a> {
             .arg(&self.env.repo)
             .arg("--target")
             .arg(&self.env.home)
+            .args(ignored.iter().map(|path| ignore_option(path)))
             .arg(&package.name)
             .env("HOME", "/")
             .env_remove("STOW_DIR")
@@ -208,6 +218,18 @@ impl<'a> Session<'a> {
         }
         move_path(backup, &original)
     }
+}
+
+/// Stow takes a Perl regex and matches it against the path relative to home.
+fn ignore_option(path: &Path) -> String {
+    let mut option = "--ignore=^".to_owned();
+    for char in path.to_string_lossy().chars() {
+        if char.is_ascii() && !char.is_ascii_alphanumeric() {
+            option.push('\\');
+        }
+        option.push(char);
+    }
+    option
 }
 
 fn create_private_dir(path: &Path) -> Result<()> {

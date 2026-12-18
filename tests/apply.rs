@@ -327,6 +327,53 @@ fn unstow_removes_only_own_links() {
     assert!(source.exists());
 }
 
+/// Stow 2.3 refuses to unstow if anything else is in place of a link.
+#[test]
+fn unstow_leaves_foreign_links_alone() {
+    let sandbox = Sandbox::new();
+    // A name with regex characters, next to one it would match.
+    for name in ["a+(b).conf", "aab.conf"] {
+        write(&sandbox.env.repo.join("kitty/.config/kitty").join(name), "");
+    }
+    for foreign in ["nowhere", "/etc/hosts", "../../.dotfiles/git/.gitconfig"] {
+        sandbox.expect("kitty", Action::Restow, Outcome::Changed);
+        let path = sandbox.home(".config/kitty/a+(b).conf");
+        fs::remove_file(&path).unwrap();
+        symlink(foreign, &path).unwrap();
+        sandbox.expect("kitty", Action::Unstow, Outcome::Changed);
+        assert_eq!(fs::read_link(&path).unwrap(), Path::new(foreign));
+        assert!(!sandbox.is_link(".config/kitty/aab.conf"));
+        assert!(!sandbox.is_link(".config/kitty/kitty.conf"));
+    }
+}
+
+#[test]
+fn unstow_does_not_enter_foreign_folders() {
+    let sandbox = Sandbox::new();
+    write(&sandbox.env.repo.join("kitty/.kittyrc"), "");
+    sandbox.expect("kitty", Action::Stow, Outcome::Changed);
+    fs::rename(sandbox.home(".config"), sandbox.home("elsewhere")).unwrap();
+    symlink("elsewhere", sandbox.home(".config")).unwrap();
+    assert_eq!(sandbox.status("kitty"), Status::Partial);
+
+    sandbox.expect("kitty", Action::Unstow, Outcome::Changed);
+    assert!(!sandbox.is_link(".kittyrc"));
+    assert!(sandbox.is_link(".config"));
+    assert!(sandbox.is_link("elsewhere/kitty/kitty.conf"));
+}
+
+#[test]
+fn unstow_with_a_file_in_place_of_a_folder() {
+    let sandbox = Sandbox::new();
+    write(&sandbox.env.repo.join("kitty/.kittyrc"), "");
+    sandbox.expect("kitty", Action::Stow, Outcome::Changed);
+    fs::remove_dir_all(sandbox.home(".config/kitty")).unwrap();
+    write(&sandbox.home(".config/kitty"), "a file");
+    sandbox.expect("kitty", Action::Unstow, Outcome::Changed);
+    assert!(!sandbox.is_link(".kittyrc"));
+    assert_eq!(sandbox.read(".config/kitty"), "a file");
+}
+
 #[test]
 fn unstow_keeps_an_edited_zshrc() {
     let sandbox = Sandbox::new();

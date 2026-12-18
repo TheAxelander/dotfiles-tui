@@ -438,6 +438,7 @@ mod tests {
                     _ => vec![],
                 },
                 to_write: vec![],
+                foreign_parents: vec![],
                 blocked: None,
             },
             wanted: status.is_present(),

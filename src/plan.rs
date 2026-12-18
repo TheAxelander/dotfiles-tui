@@ -66,7 +66,9 @@ pub struct State {
     pub conflicts: Vec<PathBuf>,
     /// Generated files that have to be written.
     pub to_write: Vec<PathBuf>,
-    /// Set when a parent folder is a foreign symlink, so stowing is refused.
+    /// Parent folders that are foreign symlinks.
+    pub foreign_parents: Vec<PathBuf>,
+    /// Set when there are foreign parents, so stowing is refused.
     pub blocked: Option<String>,
 }
 
@@ -83,7 +85,7 @@ impl State {
     pub fn inspect(env: &Env, package: &Package) -> Self {
         let mut conflicts = BTreeSet::new();
         let mut to_write = Vec::new();
-        let mut blocked = BTreeSet::new();
+        let mut foreign_parents = BTreeSet::new();
         let mut linked = 0;
 
         for path in &package.links {
@@ -94,14 +96,14 @@ impl State {
                     conflicts.insert(path);
                 }
                 Target::ForeignParent(path) => {
-                    blocked.insert(path);
+                    foreign_parents.insert(path);
                 }
             }
         }
         for file in &package.generated {
             match inspect_parents(env, package, &file.path) {
                 Some(Target::ForeignParent(path)) => {
-                    blocked.insert(path);
+                    foreign_parents.insert(path);
                     continue;
                 }
                 Some(Target::Conflict(path)) => {
@@ -122,22 +124,22 @@ impl State {
             // The folder itself may be a foreign symlink too.
             if let Some(Target::ForeignParent(path)) = inspect_parents(env, package, &dir.join("_"))
             {
-                blocked.insert(path);
+                foreign_parents.insert(path);
             }
         }
 
         let complete = linked == package.links.len() && to_write.is_empty();
-        let status = if linked > 0 && complete && blocked.is_empty() {
+        let status = if linked > 0 && complete && foreign_parents.is_empty() {
             Status::Stowed
         } else if linked > 0 {
             Status::Partial
-        } else if !conflicts.is_empty() || !blocked.is_empty() {
+        } else if !conflicts.is_empty() || !foreign_parents.is_empty() {
             Status::Conflict
         } else {
             Status::NotStowed
         };
-        let blocked = (!blocked.is_empty()).then(|| {
-            let paths: Vec<_> = blocked.iter().map(|path| show(path)).collect();
+        let blocked = (!foreign_parents.is_empty()).then(|| {
+            let paths: Vec<_> = foreign_parents.iter().map(|path| show(path)).collect();
             format!(
                 "{} is a symlink that does not belong to this package; replace it with a real folder first",
                 paths.join(", ")
@@ -147,6 +149,7 @@ impl State {
             status,
             conflicts: conflicts.into_iter().collect(),
             to_write,
+            foreign_parents: foreign_parents.into_iter().collect(),
             blocked,
         }
     }
